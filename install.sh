@@ -287,6 +287,11 @@ services:
     network_mode: host
     env_file:
       - .env
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "1"
     volumes:
       - ./data:/opt/vlesstgctl/data
       - /opt/vlesstgctl/stats:/opt/vlesstgctl/stats
@@ -295,7 +300,6 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
       - sing-box
-
 DOCKER_EOF
 
 docker-compose down 2>/dev/null || true
