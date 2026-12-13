@@ -267,6 +267,11 @@ services:
     network_mode: host
     cap_add:
       - NET_ADMIN
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "1"
     volumes:
       - /etc/sing-box:/etc/sing-box
       - /var/lib/sing-box:/var/lib/sing-box
