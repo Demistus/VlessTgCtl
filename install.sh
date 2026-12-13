@@ -13,23 +13,46 @@ if [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 
-echo -e "${YELLOW}[1/10] Установка зависимостей...${NC}"
+echo -e "${YELLOW}[1/11] Установка зависимостей...${NC}"
 apt-get update && apt-get install -y jq nftables git curl wget openssl
 
-echo -e "${YELLOW}[2/10] Установка Docker...${NC}"
+echo -e "${YELLOW}[2/11] Включение BBR и оптимизация сетевых буферов...${NC}"
+cat << 'EOF' > /etc/sysctl.d/99-bbr.conf
+# Включение BBR и планировщика FQ
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+
+# Максимальный размер буферов для всех протоколов (16 МБ)
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+
+# Буферы TCP: [минимум, по умолчанию, максимум] (до 16 МБ)
+net.ipv4.tcp_rmem = 4096 87380 16777216
+net.ipv4.tcp_wmem = 4096 65536 16777216
+
+# Буферы для UDP (важно для QUIC / HTTP3 / Hysteria / TUIC)
+net.ipv4.udp_rmem_min = 8192
+net.ipv4.udp_wmem_min = 8192
+
+# Отключение сохранения старых метрик при закрытии соединения (помогает BBR быстрее адаптироваться)
+net.ipv4.tcp_no_metrics_save = 1
+EOF
+sysctl -p /etc/sysctl.d/99-bbr.conf
+
+echo -e "${YELLOW}[3/11] Установка Docker...${NC}"
 if ! command -v docker &> /dev/null; then
     curl -fsSL https://get.docker.com | sh
     systemctl enable docker
     systemctl start docker
 fi
 
-echo -e "${YELLOW}[3/10] Установка Docker Compose...${NC}"
+echo -e "${YELLOW}[4/11] Установка Docker Compose...${NC}"
 if ! command -v docker-compose &> /dev/null; then
     curl -L "https://github.com/docker/compose/releases/latest/download/docker-compose-$(uname -s)-$(uname -m)" -o /usr/local/bin/docker-compose
     chmod +x /usr/local/bin/docker-compose
 fi
 
-echo -e "${YELLOW}[3.5/10] Установка wgcf...${NC}"
+echo -e "${YELLOW}[5/11] Установка wgcf...${NC}"
 case "$(uname -m)" in
     x86_64|amd64) WGCF_ARCH="amd64" ;;
     aarch64|arm64) WGCF_ARCH="arm64" ;;
@@ -53,7 +76,7 @@ WGCF_URL="https://github.com/ViRb3/wgcf/releases/download/v${WGCF_VERSION}/wgcf_
 curl -fL "$WGCF_URL" -o /usr/local/bin/wgcf
 chmod +x /usr/local/bin/wgcf
 
-echo -e "${YELLOW}[4/10] Клонирование репозитория...${NC}"
+echo -e "${YELLOW}[6/11] Клонирование репозитория...${NC}"
 cd /opt
 rm -rf vlesstgctl
 git clone https://github.com/Demistus/VlessTgCtl.git vlesstgctl
@@ -64,7 +87,7 @@ if [ -f requirements.txt ] && [ ! -f tgctl/requirements.txt ]; then
     cp requirements.txt tgctl/
 fi
 
-echo -e "${YELLOW}[5/10] Настройка бота...${NC}"
+echo -e "${YELLOW}[7/11] Настройка бота...${NC}"
 echo "Введите BOT_TOKEN:"
 read -r BOT_TOKEN </dev/tty
 echo "Введите ADMIN_IDS (Telegram ID, можно через запятую):"
@@ -90,12 +113,12 @@ VLESS_LISTEN_PORT=$VLESS_LISTEN_PORT
 VLESS_SNI=$VLESS_SNI
 ENV_EOF
 
-echo -e "${YELLOW}[6/10] Создание директорий...${NC}"
+echo -e "${YELLOW}[8/11] Создание директорий...${NC}"
 mkdir -p /opt/vlesstgctl/data
 mkdir -p /opt/vlesstgctl/stats
 mkdir -p /etc/sing-box
 
-echo -e "${YELLOW}[7/10] Установка конфига sing-box...${NC}"
+echo -e "${YELLOW}[9/11] Установка конфига sing-box...${NC}"
 if [ -f vless/config.json ]; then
     echo "Генерируем ключи REALITY..."
     docker build -t vlesstgctl-sing-box:latest -f vless/Dockerfile.vless vless
@@ -198,7 +221,7 @@ else
     exit 1
 fi
 
-echo -e "${YELLOW}[8/10] Настройка статистики...${NC}"
+echo -e "${YELLOW}[10/11] Настройка статистики...${NC}"
 # Ищем скрипт трафика
 if [ -f tgctl/services/traffic_nft.sh ]; then
     cp tgctl/services/traffic_nft.sh /opt/vlesstgctl/stats/traffic_nft.sh
@@ -239,7 +262,7 @@ systemctl daemon-reload
 systemctl enable traffic-stats.timer
 systemctl start traffic-stats.timer
 
-echo -e "${YELLOW}[9/10] Подготовка деинсталлятора...${NC}"
+echo -e "${YELLOW}[11/11] Подготовка деинсталлятора, сборка и запуск контейнеров...${NC}"
 cat > /opt/vlesstgctl/uninstall.sh << 'UNINSTALL'
 #!/bin/bash
 cd /opt/vlesstgctl && docker-compose down
@@ -253,7 +276,6 @@ echo "✅ Удалено"
 UNINSTALL
 chmod +x /opt/vlesstgctl/uninstall.sh
 
-echo -e "${YELLOW}[10/10] Сборка и запуск контейнеров...${NC}"
 cat > docker-compose.yml << 'DOCKER_EOF'
 version: '3.8'
 
