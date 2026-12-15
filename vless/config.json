@@ -23,10 +23,16 @@
         "path": "/dns-query"
       }
     ],
-    "cache_capacity": 8192,
-    "independent_cache": true,
-    "final": "local-dns"
-  },
+  "rules": [
+    {
+      "rule_set": ["geosite-netflix", "geosite-openai"],
+      "server": "cloudflare-doh"
+    }
+  ],
+  "cache_capacity": 8192,
+  "independent_cache": true,
+  "final": "local-dns"
+}
   "inbounds": [
     {
       "tag": "REALITY",
