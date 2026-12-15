@@ -32,7 +32,7 @@
   "cache_capacity": 8192,
   "independent_cache": true,
   "final": "local-dns"
-}
+},
   "inbounds": [
     {
       "tag": "REALITY",
