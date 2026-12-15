@@ -235,7 +235,6 @@
       },
       {
         "action": "resolve",
-        "server": "local-dns",
         "strategy": "prefer_ipv4"
       },
       {
