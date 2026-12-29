@@ -4,7 +4,7 @@ RUN apk add --no-cache git curl go gcc musl-dev
 
 WORKDIR /sing-box
 
-RUN git clone --depth 1 --branch v1.13.5 https://github.com/SagerNet/sing-box.git .
+RUN git clone --depth 1 --branch v1.14.11 https://github.com/SagerNet/sing-box.git .
 
 RUN CGO_ENABLED=1 go build \
   -tags with_v2ray_api,with_quic,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api \
