@@ -271,7 +271,7 @@ if [[ "$ENABLE_SELF_SNI" =~ ^[YyДд]$ ]]; then
 
     echo -e "${YELLOW}Настройка Nginx и получение сертификата Let's Encrypt...${NC}"
     apt-get install -y nginx certbot
-    mkdir -p /var/www/letsencrypt
+    mkdir -p /var/www/letsencrypt/.well-known/acme-challenge
     cat > /etc/nginx/sites-available/vlesstgctl-self-sni <<NGINX_HTTP
 server {
     listen 80;
@@ -285,7 +285,32 @@ server {
 NGINX_HTTP
     ln -sfn /etc/nginx/sites-available/vlesstgctl-self-sni /etc/nginx/sites-enabled/vlesstgctl-self-sni
     nginx -t
-    systemctl enable --now nginx
+    systemctl enable nginx
+    systemctl restart nginx
+
+    # Do not start Certbot until the newly loaded vhost serves a real webroot file.
+    PROBE_NAME="installer-probe-$$.txt"
+    PROBE_FILE="/var/www/letsencrypt/.well-known/acme-challenge/$PROBE_NAME"
+    PROBE_URL="http://$SELF_SNI_DOMAIN/.well-known/acme-challenge/$PROBE_NAME"
+    PROBE_CONTENT="vlesstgctl-acme-webroot-ok"
+    printf '%s\n' "$PROBE_CONTENT" > "$PROBE_FILE"
+    PROBE_OK=0
+    for attempt in {1..15}; do
+        if PROBE_RESPONSE=$(curl --noproxy '*' --silent --show-error --fail --max-time 3 \
+            --resolve "$SELF_SNI_DOMAIN:80:127.0.0.1" "$PROBE_URL" 2>/dev/null) \
+            && [[ "$PROBE_RESPONSE" == "$PROBE_CONTENT" ]]; then
+            PROBE_OK=1
+            break
+        fi
+        sleep 1
+    done
+    rm -f "$PROBE_FILE"
+    if [[ "$PROBE_OK" -ne 1 ]]; then
+        echo -e "${RED}❌ Nginx не отдаёт ACME challenge из /var/www/letsencrypt. Certbot не запущен.${NC}"
+        echo "Проверьте: nginx -T; journalctl -u nginx -n 50 --no-pager"
+        exit 1
+    fi
+    echo -e "${GREEN}✓ Nginx ACME webroot проверен локально.${NC}"
 
     certbot certonly --webroot -w /var/www/letsencrypt \
         -d "$SELF_SNI_DOMAIN" --email "$CERTBOT_EMAIL" \
