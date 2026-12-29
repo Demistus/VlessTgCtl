@@ -17,7 +17,7 @@ if [ "$EUID" -ne 0 ]; then
 fi
 
 echo -e "${YELLOW}[1/12] Установка зависимостей...${NC}"
-apt-get update && apt-get install -y jq nftables git curl wget openssl tzdata
+apt-get update && apt-get install -y jq nftables git curl wget openssl tzdata iproute2
 
 echo -e "${YELLOW}[2/12] Установка часового пояса GMT+4...${NC}"
 # Etc/GMT-4 означает UTC+04:00 (знак в Etc/GMT инвертирован по стандарту POSIX).
@@ -230,13 +230,102 @@ echo "Введите ADMIN_IDS (Telegram ID, можно через запяту�
 read -r ADMIN_IDS </dev/tty
 echo "Введите домен сервера (например vpn.example.com):"
 read -r SERVER_DOMAIN </dev/tty
-echo "Введите SNI для REALITY [www.microsoft.com]:"
-read -r VLESS_SNI </dev/tty
-# Empty SNI breaks REALITY server_name and handshake target; keep the advertised default.
-VLESS_SNI=${VLESS_SNI:-www.microsoft.com}
 if [ -z "$SERVER_DOMAIN" ]; then
     echo -e "${RED}❌ SERVER_DOMAIN не может быть пустым${NC}"
     exit 1
+fi
+
+echo "Использовать собственный Self-SNI с сертификатом Let's Encrypt? [Y/n]"
+read -r ENABLE_SELF_SNI </dev/tty
+ENABLE_SELF_SNI=${ENABLE_SELF_SNI:-Y}
+SELF_SNI_ENABLED=0
+SELF_SNI_DOMAIN=""
+
+if [[ "$ENABLE_SELF_SNI" =~ ^[YyДд]$ ]]; then
+    SELF_SNI_ENABLED=1
+    echo "Домен Self-SNI [jacket.casacam.net]:"
+    read -r SELF_SNI_DOMAIN </dev/tty
+    SELF_SNI_DOMAIN=${SELF_SNI_DOMAIN:-jacket.casacam.net}
+    if [[ ! "$SELF_SNI_DOMAIN" =~ ^[A-Za-z0-9.-]+$ || "$SELF_SNI_DOMAIN" != *.* ]]; then
+        echo -e "${RED}❌ Некорректное доменное имя Self-SNI${NC}"
+        exit 1
+    fi
+    VLESS_SNI=$SELF_SNI_DOMAIN
+
+    echo "Email для уведомлений Let's Encrypt:"
+    read -r CERTBOT_EMAIL </dev/tty
+    if [[ ! "$CERTBOT_EMAIL" =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]]; then
+        echo -e "${RED}❌ Укажите корректный email для Let's Encrypt${NC}"
+        exit 1
+    fi
+
+    if ! getent ahostsv4 "$SELF_SNI_DOMAIN" >/dev/null; then
+        echo -e "${RED}❌ Домен $SELF_SNI_DOMAIN не разрешается в IPv4. Проверьте DNS A-запись.${NC}"
+        exit 1
+    fi
+    if ss -H -ltn '( sport = :80 or sport = :443 )' | grep -q .; then
+        echo -e "${RED}❌ TCP/80 или TCP/443 уже занят. Освободите порты перед установкой Self-SNI.${NC}"
+        ss -ltnp '( sport = :80 or sport = :443 )' || true
+        exit 1
+    fi
+
+    echo -e "${YELLOW}Настройка Nginx и получение сертификата Let's Encrypt...${NC}"
+    apt-get install -y nginx certbot
+    mkdir -p /var/www/letsencrypt
+    cat > /etc/nginx/sites-available/vlesstgctl-self-sni <<NGINX_HTTP
+server {
+    listen 80;
+    server_name $SELF_SNI_DOMAIN;
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/letsencrypt;
+        default_type text/plain;
+    }
+    location / { return 404; }
+}
+NGINX_HTTP
+    ln -sfn /etc/nginx/sites-available/vlesstgctl-self-sni /etc/nginx/sites-enabled/vlesstgctl-self-sni
+    nginx -t
+    systemctl enable --now nginx
+
+    certbot certonly --webroot -w /var/www/letsencrypt \
+        -d "$SELF_SNI_DOMAIN" --email "$CERTBOT_EMAIL" \
+        --agree-tos --non-interactive --keep-until-expiring
+
+    cat > /etc/nginx/sites-available/vlesstgctl-self-sni <<NGINX_TLS
+server {
+    listen 80;
+    server_name $SELF_SNI_DOMAIN;
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/letsencrypt;
+        default_type text/plain;
+    }
+    location / { return 301 https://\$host\$request_uri; }
+}
+
+server {
+    listen 443 ssl;
+    server_name $SELF_SNI_DOMAIN;
+    ssl_certificate /etc/letsencrypt/live/$SELF_SNI_DOMAIN/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/$SELF_SNI_DOMAIN/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    root /var/www/html;
+    index index.html;
+}
+NGINX_TLS
+    nginx -t
+    systemctl reload nginx
+    systemctl enable --now certbot.timer 2>/dev/null || true
+    printf 'SELF_SNI_DOMAIN=%q\n' "$SELF_SNI_DOMAIN" > /etc/default/vlesstgctl-self-sni
+    install -d /etc/letsencrypt/renewal-hooks/deploy
+    cat > /etc/letsencrypt/renewal-hooks/deploy/vlesstgctl-nginx-reload <<'HOOK'
+#!/bin/sh
+systemctl reload nginx
+HOOK
+    chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/vlesstgctl-nginx-reload
+else
+    echo "Введите внешний SNI для REALITY [www.microsoft.com]:"
+    read -r VLESS_SNI </dev/tty
+    VLESS_SNI=${VLESS_SNI:-www.microsoft.com}
 fi
 
 cat > .env << ENV_EOF
@@ -245,6 +334,8 @@ ADMIN_IDS=$ADMIN_IDS
 SERVER_DOMAIN=$SERVER_DOMAIN
 VLESS_LISTEN_PORT=$VLESS_LISTEN_PORT
 VLESS_SNI=$VLESS_SNI
+SELF_SNI_ENABLED=$SELF_SNI_ENABLED
+SELF_SNI_DOMAIN=$SELF_SNI_DOMAIN
 ENV_EOF
 
 echo -e "${YELLOW}[9/12] Создание директорий...${NC}"
@@ -334,6 +425,7 @@ if [ -f vless/config.json ]; then
         '(.inbounds[] | select(.type == "vless").listen_port) = $vless_listen_port |
          (.inbounds[] | select(.type == "vless").tls.server_name) = $sni |
          (.inbounds[] | select(.type == "vless").tls.reality.handshake.server) = $sni |
+         (.inbounds[] | select(.type == "vless").tls.reality.handshake.server_port) = 443 |
          (.inbounds[] | select(.type == "vless").tls.reality.private_key) = $private_key |
          (.inbounds[] | select(.type == "vless").tls.reality.short_id) = $short_id |
          (.endpoints[] | select(.type == "wireguard" and .tag == "warp-out").private_key) = $warp_private_key |
@@ -405,7 +497,13 @@ docker builder prune -a -f
 rm -rf /opt/vlesstgctl /etc/sing-box
 systemctl disable --now traffic-stats.timer
 systemctl disable --now vlesstgctl-geoip.timer vlesstgctl-geoip.service 2>/dev/null || true
-rm -f /etc/systemd/system/vlesstgctl-geoip.{service,timer}
+if [ -f /etc/default/vlesstgctl-self-sni ]; then
+    . /etc/default/vlesstgctl-self-sni
+    rm -f /etc/nginx/sites-enabled/vlesstgctl-self-sni /etc/nginx/sites-available/vlesstgctl-self-sni
+    systemctl reload nginx 2>/dev/null || true
+fi
+rm -f /etc/default/vlesstgctl-self-sni
+rm -f /etc/letsencrypt/renewal-hooks/deploy/vlesstgctl-nginx-reload
 rm -f /usr/local/sbin/vlesstgctl-geoip-update /etc/default/vlesstgctl-geoip
 rm -rf /var/lib/vlesstgctl-geoip
 nft delete table inet vlesstgctl_geo 2>/dev/null || true
@@ -471,6 +569,12 @@ sleep 5
 echo -e "${GREEN}✅ Статус контейнеров:${NC}"
 docker ps --format "table {{.Names}}\t{{.Status}}" | grep -E "sing-box|telegram-bot"
 
+if [ "$SELF_SNI_ENABLED" -eq 1 ]; then
+    SELF_SNI_STATUS="$VLESS_SNI (Let's Encrypt)"
+else
+    SELF_SNI_STATUS="внешний: $VLESS_SNI"
+fi
+
 echo ""
 echo "╔════════════════════════════════════════════════════════════════╗"
 echo "║              ✅ УСТАНОВКА VlessTgCtl ЗАВЕРШЕНА                 ║"
@@ -480,5 +584,6 @@ echo "║  🤖 Логи бота:    docker logs telegram-bot                  
 echo "║  🌐 Логи sing-box: docker logs sing-box                        ║"
 echo "║  🕓 Часовой пояс: GMT+4 (Etc/GMT-4)                          ║"
 echo "║  🛡️ GeoIP:        nftables, только TCP/6443 (если включён)    ║"
+echo "║  🔐 SNI:          $SELF_SNI_STATUS"
 echo "║  🧹 Удаление:     /opt/vlesstgctl/uninstall.sh                 ║"
 echo "╚════════════════════════════════════════════════════════════════╝"
