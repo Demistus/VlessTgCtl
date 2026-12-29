@@ -277,7 +277,7 @@ server {
     listen 80;
     server_name $SELF_SNI_DOMAIN;
     location ^~ /.well-known/acme-challenge/ {
-        root /var/www/letsencrypt;
+        alias /var/www/letsencrypt/.well-known/acme-challenge/;
         default_type text/plain;
     }
     location / { return 404; }
@@ -296,7 +296,7 @@ server {
     listen 80;
     server_name $SELF_SNI_DOMAIN;
     location ^~ /.well-known/acme-challenge/ {
-        root /var/www/letsencrypt;
+        alias /var/www/letsencrypt/.well-known/acme-challenge/;
         default_type text/plain;
     }
     location / { return 301 https://\$host\$request_uri; }
