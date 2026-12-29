@@ -539,7 +539,6 @@ UNINSTALL
 chmod +x /opt/vlesstgctl/uninstall.sh
 
 cat > docker-compose.yml << 'DOCKER_EOF'
-version: '3.8'
 
 services:
   sing-box:
