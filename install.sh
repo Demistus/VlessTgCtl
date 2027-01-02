@@ -101,6 +101,11 @@ fi
 COUNT=$(grep -Ec '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$' "$GEO_FILE" || true)
 [ "$COUNT" -ge 100 ] || { echo "Локальный список RU-сетей повреждён." >&2; exit 1; }
 
+# Убедиться, что таблица и множество существуют (иначе flush/add дадут ENOENT).
+nft list table inet vlesstgctl_geo >/dev/null 2>&1 || nft add table inet vlesstgctl_geo
+nft list set inet vlesstgctl_geo ru4 >/dev/null 2>&1 || \
+    nft add set inet vlesstgctl_geo ru4 '{ type ipv4_addr; flags interval; }'
+
 # nft -f применяет flush + add одним транзакционным обновлением.
 {
     echo 'flush set inet vlesstgctl_geo ru4'
